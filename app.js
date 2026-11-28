@@ -1,3 +1,5 @@
+import {pythonMenus} from "./python-menus.js";
+
 const chat = document.querySelector("#messages");
 const keys = document.querySelector("#keys");
 const message = document.querySelector("#message");
@@ -59,7 +61,7 @@ const samples = {
 function load(bot) {
  active=bot;state={};chat.replaceChildren();
  document.querySelector("#bot-name").textContent=bot.name;
- mode.textContent = bot.structure ? "Разбор исходников" : "Готовый сценарий";
+ mode.textContent = bot.walkthrough ? "Меню из исходников" : bot.structure ? "Разбор исходников" : "Готовый сценарий";
  const [answer,choices,source]=bot.reply("/start");
  say(answer,false,source);buttons(choices);
 }
@@ -139,12 +141,14 @@ async function sourceFiles(slug){
  return {texts, revision};
 }
 function inferBot(slug,{texts:files,revision}){
+ const sourceLink = (file,source,index) => `https://github.com/${slug}/blob/${revision}/${file.split("/").map(encodeURIComponent).join("/")}#L${source.slice(0,index).split("\n").length}`;
+ const screens = pythonMenus(files,sourceLink);
  const routes=new Map();
  const discovered=new Map();
  const aliases=new Map();
  for(const {file,source} of files){
   if(!/telegram|telebot|telegraf|grammy|aiogram|callback|sendMessage|tgbotapi/i.test(source))continue;
-  const link = index => `https://github.com/${slug}/blob/${revision}/${file.split("/").map(encodeURIComponent).join("/")}#L${source.slice(0,index).split("\n").length}`;
+  const link = index => sourceLink(file,source,index);
   for (const [pattern, command] of [
    [/@[\w.]+\.message\s*\(\s*CommandStart\s*\(/g,"/start"],
    [/@[\w.]+\.message\s*\(\s*Command\s*\(\s*["']([\w]+)["']/g,null],
@@ -182,11 +186,20 @@ function inferBot(slug,{texts:files,revision}){
  if(!routes.size&&!discovered.size)throw Error("В просмотренных файлах команды или кнопки бота не найдены.");
  const menu=[...routes.keys()].slice(0,8).map(cmd=>[cmd,cmd]);
  for(const [action,{caption}] of [...discovered].slice(0,12))menu.push([caption,"callback:"+action]);
- return {name:slug,structure:true,reply(text){
+ const hasWalkthrough = [...screens.values()].some(screen=>screen?.buttons.some(([,target])=>screens.get(target)));
+ let lastScreen;
+ return {name:slug,structure:true,walkthrough:hasWalkthrough,reply(text){
+  if (text === "/start") lastScreen = null;
+  const step = screens.get(text.startsWith("callback:") ? text : text.split(/\s+/)[0]);
+  if (step) {
+   lastScreen = step;
+   const choices = step.buttons.length ? step.buttons : [["В начало","/start"]];
+   return [step.text,choices,step.source];
+  }
   if(text.startsWith("callback:")){
    const callback=text.slice(9);
    const handler=aliases.get(callback);
-   return [`Кнопка отправляет callback: ${callback}.${handler ? " Найден обработчик "+handler.name+"()." : " Обработчик не распознан."}`,menu,handler?.source ?? discovered.get(callback)?.source];
+   return [`Кнопка отправляет callback: ${callback}.${handler ? " Найден обработчик "+handler.name+"()." : " Обработчик не распознан."} Следующий экран не удалось восстановить.`,lastScreen?.buttons.length ? lastScreen.buttons : menu,handler?.source ?? discovered.get(callback)?.source];
   }
   const command=text.split(/\s+/)[0];
   const route = routes.get(command);
@@ -207,8 +220,11 @@ repo.onsubmit=async event=>{
   }else{
    const files=await sourceFiles(slug);
    if (current !== selection) return;
-   load(inferBot(slug,files));
-   status.textContent=`Проверено файлов: ${files.texts.length}. Найденные команды и кнопки открыты в чате.`;
+   const bot = inferBot(slug,files);
+   load(bot);
+   status.textContent = bot.walkthrough
+    ? "Меню восстановлено из исходников. Нажимайте кнопки в чате."
+    : `Проверено файлов: ${files.texts.length}. Показаны найденные команды и кнопки.`;
    showPhone();
   }
  }catch(error){
@@ -216,6 +232,10 @@ repo.onsubmit=async event=>{
    ? "GitHub или зеркало недоступны. Попробуйте ещё раз позже." : error.message;
  }
  finally{if (current === selection) openButton.disabled=false;}
+};
+document.querySelector("#menu-example").onclick = () => {
+ repo.querySelector("input").value = "https://github.com/mainstarkov/telegram-preview";
+ repo.requestSubmit();
 };
 const demo=new URLSearchParams(location.search).get("demo");
 load(Object.hasOwn(samples,demo)?samples[demo]:samples.spy);
