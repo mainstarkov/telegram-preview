@@ -3,12 +3,22 @@ const keys = document.querySelector("#keys");
 const message = document.querySelector("#message");
 const repo = document.querySelector("#repo");
 const status = document.querySelector("#status");
-let active, state;
+const openButton = repo.querySelector("button");
+const mode = document.querySelector("#preview-mode");
+let active, state, selection = 0;
 
-function say(text, mine = false) {
+function say(text, mine = false, source) {
  const bubble = document.createElement("div");
  bubble.className = mine ? "bubble mine" : "bubble";
  bubble.textContent = text;
+ if (source) {
+  const link = document.createElement("a");
+  link.textContent = "Строка в исходниках ↗";
+  link.href = source;
+  link.target = "_blank";
+  link.rel = "noopener";
+  bubble.append(link);
+ }
  chat.append(bubble);
  chat.scrollTop = chat.scrollHeight;
 }
@@ -27,9 +37,9 @@ const samples = {
   if (text === "room") return [state.phase === "menu" ? "Ты пока не в комнате." : "Демо-комната: ты, Маша и Илья.", [["Меню","/start"]]];
   if (text === "/spy") { state.phase = "lobby"; return ["В демо-комнату вступили Маша и Илья. Можно начать раунд.", [["Начать игру","play"]]]; }
   if (text === "play" && state.phase === "lobby") { state.phase = "cards"; return ["Выбери одну секретную карточку.", [["Карточка 1","card:1"],["Карточка 2","card:2"]]]; }
-  if (text.startsWith("card:") && state.phase === "cards") { state.phase = "playing"; return ["Локация: аэропорт. Напиши вопрос или перейди к голосованию.", [["Голосовать","/vote"]]]; }
+  if (["card:1","card:2"].includes(text) && state.phase === "cards") { state.phase = "playing"; return [text === "card:1" ? "Локация: аэропорт. Напиши вопрос или перейди к голосованию." : "Ты шпион. Попробуй угадать локацию по ответам игроков.", [["Голосовать","/vote"]]]; }
   if (text === "/vote" && state.phase === "playing") { state.phase = "voting"; return ["Кто шпион?", [["Маша","vote:Маша"],["Илья","vote:Илья"]]]; }
-  if (text.startsWith("vote:") && state.phase === "voting") { state.phase = "end"; return [`Голос принят за ${text.slice(5)}. Шпионом был Илья.`, [["Новый раунд","/spy"]]]; }
+  if (["vote:Маша","vote:Илья"].includes(text) && state.phase === "voting") { state.phase = "end"; return [`Голос принят за ${text.slice(5) === "Илья" ? "Илью" : "Машу"}. Шпионом был Илья.`, [["Новый раунд","/spy"]]]; }
   if (state.phase === "playing") return ["Маша: «Там обычно много людей». Теперь можешь начать голосование.", [["Голосовать","/vote"]]];
   return ["Напиши /start, чтобы открыть меню.", [["Старт","/start"]]];
  }},
@@ -49,24 +59,40 @@ const samples = {
 function load(bot) {
  active=bot;state={};chat.replaceChildren();
  document.querySelector("#bot-name").textContent=bot.name;
- const [answer,choices]=bot.reply("/start");
- say(answer);buttons(choices);
+ mode.textContent = bot.structure ? "Разбор исходников" : "Готовый сценарий";
+ const [answer,choices,source]=bot.reply("/start");
+ say(answer,false,source);buttons(choices);
 }
 function submit(text, caption=text) {
  if(!text.trim())return;
  say(caption,true);
- const [answer,choices]=active.reply(text.trim());
- say(answer);buttons(choices);
+ const [answer,choices,source]=active.reply(text.trim());
+ say(answer,false,source);buttons(choices);
 }
 message.onsubmit=event=>{
  event.preventDefault();const input=message.querySelector("input");
  submit(input.value);input.value="";
 };
 document.querySelector("#reset").onclick=()=>load(active);
-for(const button of document.querySelectorAll("[data-example]"))button.onclick=()=>{status.textContent="";load(samples[button.dataset.example]);};
+function showPhone() {
+ const phone = document.querySelector(".phone");
+ if (innerWidth <= 720 && phone.getBoundingClientRect().top > innerHeight / 2) {
+  phone.scrollIntoView({block:"start"});
+ }
+}
+
+for(const button of document.querySelectorAll("[data-example]"))button.onclick=()=>{
+ selection++;
+ openButton.disabled = false;
+ status.textContent = "";
+ load(samples[button.dataset.example]);
+ showPhone();
+};
 
 function githubSlug(value){
- const url=new URL(value);
+ let url;
+ try { url = new URL(value.trim()); }
+ catch { throw Error("Вставьте ссылку вида https://github.com/владелец/репозиторий."); }
  const match=url.pathname.match(/^\/([\w-]+)\/([\w.-]+?)\/?$/);
  if(url.origin!=="https://github.com"||!match||url.username||url.password)throw Error("Вставьте ссылку на корень репозитория GitHub.");
  const name=match[2].replace(/\.git$/,"");
@@ -79,19 +105,21 @@ async function fetchJSON(url,timeout=6500){
  return response.json();
 }
 async function sourceFiles(slug){
- let files, endpoint;
+ let files, endpoint, revision;
  try{
   const root=`https://api.github.com/repos/${slug}`;
   const info=await fetchJSON(root);
   const branch=encodeURIComponent(info.default_branch);
+  revision=branch;
   const tree=await fetchJSON(`${root}/git/trees/${branch}?recursive=1`);
   files=tree.tree.filter(item=>item.type==="blob"&&/^100/.test(item.mode));
   endpoint=`https://raw.githubusercontent.com/${slug}/${branch}/`;
  }catch(error){
-  if(error.status===404||error.status===401)throw error;
+  if(error.status===404||error.status===401)throw Error("Репозиторий не найден или закрыт. Проверьте ссылку.");
   const tree=await fetchJSON(`https://data.jsdelivr.com/v1/package/gh/${slug}@HEAD/flat`,12000);
   files=tree.files.map(file=>({path:file.name.replace(/^\//,""),size:file.size}));
   endpoint=`https://cdn.jsdelivr.net/gh/${slug}@HEAD/`;
+  revision="HEAD";
  }
  files=files.filter(item=>/\.(go|py|[cm]?js|ts)$/i.test(item.path)&&item.size<200000&&!/(?:^|\/)(node_modules|vendor|dist|tests)\/|_test\.go$/.test(item.path));
  const priority = file => /(?:^|\/)examples?\//i.test(file.path) ? 0 : /bot|telegram|handler|command/i.test(file.path) ? 1 : 2;
@@ -106,14 +134,29 @@ async function sourceFiles(slug){
   }));
   texts.push(...results.filter(item=>item.status==="fulfilled").map(item=>item.value));
  }
- return texts;
+ if (!selected.length) throw Error("Не нашёл подходящих файлов Go, Python, JavaScript или TypeScript.");
+ if (!texts.length) throw Error("Не удалось скачать исходники. Попробуйте ещё раз позже.");
+ return {texts, revision};
 }
-function inferBot(slug,files){
+function inferBot(slug,{texts:files,revision}){
  const routes=new Map();
  const discovered=new Map();
  const aliases=new Map();
  for(const {file,source} of files){
-  if(!/telegram|telebot|telegraf|callback|sendMessage/i.test(source))continue;
+  if(!/telegram|telebot|telegraf|grammy|aiogram|callback|sendMessage|tgbotapi/i.test(source))continue;
+  const link = index => `https://github.com/${slug}/blob/${revision}/${file.split("/").map(encodeURIComponent).join("/")}#L${source.slice(0,index).split("\n").length}`;
+  for (const [pattern, command] of [
+   [/@[\w.]+\.message\s*\(\s*CommandStart\s*\(/g,"/start"],
+   [/@[\w.]+\.message\s*\(\s*Command\s*\(\s*["']([\w]+)["']/g,null],
+   [/\.handle\s*\(\s*["']\/([\w]+)["']/g,null]
+  ]) {
+   for (const found of source.matchAll(pattern)) {
+    const name = command ?? "/"+found[1];
+    const handler = source.slice(found.index,found.index+1000).split(/\n(?=@|(?:async )?def )/).slice(0,2).join("\n");
+    const literal = handler.match(/\.(?:answer|reply|reply_text)\(\s*["']([^"'\n]{2,180})["']/);
+    routes.set(name,{text:literal ? "Ответ из исходников: "+literal[1] : "Найден обработчик команды "+name+".",source:link(found.index)});
+   }
+  }
   for(const m of source.matchAll(/(?:case\s+['"]\/(\w+)['"]|(?:CommandHandler|\.command)\s*\(\s*['"]\/?(\w+)['"]|(?:command|cmd)\s*={2,3}\s*['"]\/(\w+)['"])/g)){
    const command="/"+(m[1]||m[2]||m[3]);
    const tail=source.slice(m.index+m[0].length,m.index+m[0].length+450).split(/\bcase\s+|\belif\s+/)[0];
@@ -122,43 +165,57 @@ function inferBot(slug,files){
    const context=declaration>=0 ? source.slice(declaration,declaration+900).split(/\n(?:async )?def\s+/)[0] : tail;
    const literal=context.match(/(?:reply_text|reply|say|send_message|sendMessage)\s*\(\s*['"]([^'"\n]{2,180})['"]/);
    const handler=registered||tail.match(/\b([\w.]+)\s*\(/)?.[1];
-   routes.set(command,literal?.[1]||`Найдена команда ${command} в ${file}.${handler ? " Возможный вызов: "+handler+"()." : ""}`);
+   routes.set(command,{text:literal ? "Ответ из исходников: "+literal[1] :
+    `Найдена команда ${command}.${handler ? " Возможный вызов: "+handler+"()." : ""}`,source:link(m.index)});
   }
   for(const m of source.matchAll(/(?:\bText\s*:\s*|["']text["']\s*:\s*|(?:InlineKeyboardButton|\brow)\s*\(\s*(?:text=)?)["']([^"'\n]{1,80})["'](?:\s*,\s*(?:(?:Data|CallbackData|["']callback_data["'])\s*:\s*|callback_data\s*=\s*)?["']([^"'\n]{1,80})["'])?/g)){
-   if(m[2])discovered.set(m[1],m[2]);
+   if(m[2])discovered.set(m[2],{caption:m[1],source:link(m.index)});
   }
-  for(const m of source.matchAll(/case\s+['"]([\w:-]+)['"]\s*:\s*([\w.]+)\s*\(/g))aliases.set(m[1],m[2]);
+  for (const m of source.matchAll(/(?:InlineKeyboardButton|Keyboard\.button\.callback)\s*\(\s*(?:text\s*=\s*)?["']([^"'\n]+)["']\s*,\s*(?:callback_data\s*=\s*)?["']([^"'\n]+)["']/g)) {
+   discovered.set(m[2],{caption:m[1],source:link(m.index)});
+  }
+  for (const m of source.matchAll(/@[\w.]+\.callback_query\s*\(\s*F\.data\s*==\s*["']([^"'\n]+)["'][^\n]*\n\s*(?:async\s+)?def\s+(\w+)|\.action\s*\(\s*["']([^"'\n]+)["']\s*,\s*([A-Za-z_]\w*)\s*\)/g)) {
+   aliases.set(m[1]||m[3],{name:m[2]||m[4],source:link(m.index)});
+  }
+  for(const m of source.matchAll(/case\s+['"]([\w:-]+)['"]\s*:\s*([\w.]+)\s*\(/g))aliases.set(m[1],{name:m[2],source:link(m.index)});
  }
  if(!routes.size&&!discovered.size)throw Error("В просмотренных файлах команды или кнопки бота не найдены.");
  const menu=[...routes.keys()].slice(0,8).map(cmd=>[cmd,cmd]);
- for(const [label,action] of [...discovered].slice(0,12))menu.push([label,"callback:"+action]);
- return {name:slug,reply(text){
+ for(const [action,{caption}] of [...discovered].slice(0,12))menu.push([caption,"callback:"+action]);
+ return {name:slug,structure:true,reply(text){
   if(text.startsWith("callback:")){
    const callback=text.slice(9);
    const handler=aliases.get(callback);
-   return [`Кнопка отправляет callback: ${callback}.${handler ? " Найден обработчик "+handler+"()." : " Ответ зависит от логики бота."}`,menu];
+   return [`Кнопка отправляет callback: ${callback}.${handler ? " Найден обработчик "+handler.name+"()." : " Обработчик не распознан."}`,menu,handler?.source ?? discovered.get(callback)?.source];
   }
   const command=text.split(/\s+/)[0];
-  return [routes.get(command) || (command==="/start"?"Найдены команды и кнопки. Выберите действие ниже.":"Для этого сообщения ответ в исходниках не распознан."),menu];
+  const route = routes.get(command);
+  return [route?.text ?? (command==="/start"?"Выберите найденную команду или кнопку.":"Для этого сообщения обработчик не распознан."),menu,route?.source];
  }};
 }
 repo.onsubmit=async event=>{
  event.preventDefault();
- const button=repo.querySelector("button");
- button.disabled=true;status.textContent="Читаю исходники GitHub…";
+ const current = ++selection;
+ openButton.disabled=true;status.textContent="Читаю исходники GitHub…";
  try{
   const slug=githubSlug(repo.querySelector("input").value);
   const known={"mainstarkov/spy-bot":"spy","mainstarkov/eztext-practice":"ocr"}[slug.toLowerCase()];
   if(known){
    load(samples[known]);
    status.textContent="Открыт подготовленный сценарий этого бота.";
+   showPhone();
   }else{
    const files=await sourceFiles(slug);
+   if (current !== selection) return;
    load(inferBot(slug,files));
-   status.textContent=`Прочитано файлов: ${files.length}. Показаны распознанные связи.`;
+   status.textContent=`Проверено файлов: ${files.texts.length}. Найденные команды и кнопки открыты в чате.`;
+   showPhone();
   }
- }catch(error){status.textContent=error.message;}
- finally{button.disabled=false;}
+ }catch(error){
+  if (current === selection) status.textContent = error instanceof TypeError || error.name === "TimeoutError"
+   ? "GitHub или зеркало недоступны. Попробуйте ещё раз позже." : error.message;
+ }
+ finally{if (current === selection) openButton.disabled=false;}
 };
 const demo=new URLSearchParams(location.search).get("demo");
 load(Object.hasOwn(samples,demo)?samples[demo]:samples.spy);
