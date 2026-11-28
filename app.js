@@ -75,7 +75,7 @@ function githubSlug(value){
 }
 async function fetchJSON(url,timeout=6500){
  const response=await fetch(url,{credentials:"omit",signal:AbortSignal.timeout(timeout)});
- if(!response.ok)throw Error(`Источник вернул HTTP ${response.status}.`);
+ if(!response.ok){const error=Error(`Источник вернул HTTP ${response.status}.`);error.status=response.status;throw error;}
  return response.json();
 }
 async function sourceFiles(slug){
@@ -87,7 +87,8 @@ async function sourceFiles(slug){
   const tree=await fetchJSON(`${root}/git/trees/${branch}?recursive=1`);
   files=tree.tree.filter(item=>item.type==="blob"&&/^100/.test(item.mode));
   endpoint=`https://raw.githubusercontent.com/${slug}/${branch}/`;
- }catch{
+ }catch(error){
+  if(error.status===404||error.status===401)throw error;
   const tree=await fetchJSON(`https://data.jsdelivr.com/v1/package/gh/${slug}@HEAD/flat`,12000);
   files=tree.files.map(file=>({path:file.name.replace(/^\//,""),size:file.size}));
   endpoint=`https://cdn.jsdelivr.net/gh/${slug}@HEAD/`;
@@ -155,4 +156,5 @@ repo.onsubmit=async event=>{
  }catch(error){status.textContent=error.message;}
  finally{button.disabled=false;}
 };
-load(samples[new URLSearchParams(location.search).get("demo")]||samples.spy);
+const demo=new URLSearchParams(location.search).get("demo");
+load(Object.hasOwn(samples,demo)?samples[demo]:samples.spy);
