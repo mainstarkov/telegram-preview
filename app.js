@@ -189,11 +189,15 @@ function inferBot(slug,{texts:files,revision}){
  const hasWalkthrough = [...screens.values()].some(screen=>screen?.buttons.some(([,target])=>screens.get(target)));
  let lastScreen;
  return {name:slug,structure:true,walkthrough:hasWalkthrough,reply(text){
+  if (text === "preview:actions") return ["Команды и кнопки, найденные в исходниках.",menu];
   if (text === "/start") lastScreen = null;
   const step = screens.get(text.startsWith("callback:") ? text : text.split(/\s+/)[0]);
   if (step) {
    lastScreen = step;
    const choices = step.buttons.length ? step.buttons : [["В начало","/start"]];
+   if (!step.buttons.length && menu.some(([,target])=>target !== "/start")) {
+    choices.push(["Все найденные действия","preview:actions"]);
+   }
    return [step.text,choices,step.source];
   }
   if(text.startsWith("callback:")){
