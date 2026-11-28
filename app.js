@@ -94,7 +94,8 @@ async function sourceFiles(slug){
   endpoint=`https://cdn.jsdelivr.net/gh/${slug}@HEAD/`;
  }
  files=files.filter(item=>/\.(go|py|[cm]?js|ts)$/i.test(item.path)&&item.size<200000&&!/(?:^|\/)(node_modules|vendor|dist|tests)\/|_test\.go$/.test(item.path));
- files.sort((a,b)=>Number(!/bot|handler|command/i.test(a.path))-Number(!/bot|handler|command/i.test(b.path)));
+ const priority = file => /(?:^|\/)examples?\//i.test(file.path) ? 0 : /bot|telegram|handler|command/i.test(file.path) ? 1 : 2;
+ files.sort((a,b)=>priority(a)-priority(b));
  const selected=files.slice(0,24);
  const texts=[];
  for(let i=0;i<selected.length;i+=6){
@@ -116,9 +117,12 @@ function inferBot(slug,files){
   for(const m of source.matchAll(/(?:case\s+['"]\/(\w+)['"]|(?:CommandHandler|\.command)\s*\(\s*['"]\/?(\w+)['"]|(?:command|cmd)\s*={2,3}\s*['"]\/(\w+)['"])/g)){
    const command="/"+(m[1]||m[2]||m[3]);
    const tail=source.slice(m.index+m[0].length,m.index+m[0].length+450).split(/\bcase\s+|\belif\s+/)[0];
-   const literal=tail.match(/(?:reply|say|send_message|sendMessage)\s*\(\s*['"]([^'"\n]{2,180})['"]/);
-   const handler=tail.match(/\b([\w.]+)\s*\(/);
-   routes.set(command,literal?.[1]||`Найдена команда ${command} в ${file}.${handler ? " Возможный вызов: "+handler[1]+"()." : ""}`);
+   const registered=tail.match(/^\s*,\s*([A-Za-z_]\w*)\s*\)/)?.[1];
+   const declaration=registered ? source.search(new RegExp(`(?:def|function)\\s+${registered}\\s*\\(`)) : -1;
+   const context=declaration>=0 ? source.slice(declaration,declaration+900).split(/\n(?:async )?def\s+/)[0] : tail;
+   const literal=context.match(/(?:reply_text|reply|say|send_message|sendMessage)\s*\(\s*['"]([^'"\n]{2,180})['"]/);
+   const handler=registered||tail.match(/\b([\w.]+)\s*\(/)?.[1];
+   routes.set(command,literal?.[1]||`Найдена команда ${command} в ${file}.${handler ? " Возможный вызов: "+handler+"()." : ""}`);
   }
   for(const m of source.matchAll(/(?:\bText\s*:\s*|["']text["']\s*:\s*|(?:InlineKeyboardButton|\brow)\s*\(\s*(?:text=)?)["']([^"'\n]{1,80})["'](?:\s*,\s*(?:(?:Data|CallbackData|["']callback_data["'])\s*:\s*|callback_data\s*=\s*)?["']([^"'\n]{1,80})["'])?/g)){
    if(m[2])discovered.set(m[1],m[2]);
